@@ -6,6 +6,8 @@ import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleIntegerProperty;
 import javafx.beans.property.SimpleObjectProperty;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableSet;
 
 
 public class NotificationPrefs {
@@ -33,6 +35,8 @@ public class NotificationPrefs {
   private final IntegerProperty silenceBetweenSounds = new SimpleIntegerProperty(30000);
   private final BooleanProperty afterGameReviewEnabled = new SimpleBooleanProperty(true);
   private final BooleanProperty matchFoundSoundEnabled = new SimpleBooleanProperty(true);
+  private final BooleanProperty matchmakerSearchToastEnabled = new SimpleBooleanProperty(true);
+  private final ObservableSet<Integer> mutedMatchmakerSearchQueueIds = FXCollections.observableSet();
 
   public boolean isSoundsEnabled() {
     return soundsEnabled.get();
@@ -295,6 +299,22 @@ public class NotificationPrefs {
   }
   public BooleanProperty matchFoundSoundEnabledProperty() {
     return matchFoundSoundEnabled;
+  }
+
+  public boolean isMatchmakerSearchToastEnabled() {
+    return matchmakerSearchToastEnabled.get();
+  }
+
+  public void setMatchmakerSearchToastEnabled(boolean matchmakerSearchToastEnabled) {
+    this.matchmakerSearchToastEnabled.set(matchmakerSearchToastEnabled);
+  }
+
+  public BooleanProperty matchmakerSearchToastEnabledProperty() {
+    return matchmakerSearchToastEnabled;
+  }
+
+  public ObservableSet<Integer> getMutedMatchmakerSearchQueueIds() {
+    return mutedMatchmakerSearchQueueIds;
   }
 
   public int getSilenceBetweenSounds() {

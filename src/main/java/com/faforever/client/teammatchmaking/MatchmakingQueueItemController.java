@@ -39,8 +39,6 @@ import java.util.function.Consumer;
 @Scope(ConfigurableBeanFactory.SCOPE_PROTOTYPE)
 public class MatchmakingQueueItemController extends NodeController<VBox> {
 
-  private final static String QUEUE_I18N_PATTERN = "teammatchmaking.queue.%s";
-
   private final UiService uiService;
   private final PlayerService playerService;
   private final TeamMatchmakingService teamMatchmakingService;
@@ -97,7 +95,8 @@ public class MatchmakingQueueItemController extends NodeController<VBox> {
 
     selectButton.textProperty().bind(queue.flatMap(MatchmakerQueueInfo::technicalNameProperty)
                            .map(technicalName -> i18n.getOrDefault(technicalName,
-                                                                   QUEUE_I18N_PATTERN.formatted(technicalName)))
+                                                                   TeamMatchmakingService.QUEUE_I18N_PATTERN.formatted(
+                                                                       technicalName)))
                            .when(showing));
 
     playersInQueueLabel.textProperty().bind(queue.flatMap(MatchmakerQueueInfo::playersInQueueProperty)

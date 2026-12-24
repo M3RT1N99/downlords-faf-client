@@ -21,6 +21,7 @@ import com.faforever.client.preferences.MatchmakerPrefs;
 import com.faforever.client.test.PlatformTest;
 import com.faforever.client.theme.UiService;
 import com.faforever.commons.lobby.Faction;
+import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanWrapper;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
@@ -90,6 +91,7 @@ public class TeamMatchmakingControllerTest extends PlatformTest {
   private PlayerInfo player;
   private PartyInfo party;
   private ObservableList<MatchmakerQueueInfo> matchmakerQueues;
+  private final BooleanProperty searching = new SimpleBooleanProperty();
 
   @BeforeEach
   public void setUp() throws Exception {
@@ -104,7 +106,7 @@ public class TeamMatchmakingControllerTest extends PlatformTest {
     lenient().when(i18n.get(anyString(), any(Object.class))).thenReturn("");
     lenient().when(leaderboardService.getHighestActiveLeagueEntryForPlayer(player)).thenReturn(Mono.empty());
     lenient().when(teamMatchmakingService.inQueueProperty()).thenReturn(new SimpleBooleanProperty(false));
-    lenient().when(teamMatchmakingService.searchingProperty()).thenReturn(new SimpleBooleanProperty());
+    lenient().when(teamMatchmakingService.searchingProperty()).thenReturn(searching);
     lenient().when(teamMatchmakingService.partyMembersNotReadyProperty()).thenReturn(new ReadOnlyBooleanWrapper());
     lenient().when(teamMatchmakingService.partyMembersNotReady()).thenReturn(false);
     lenient().when(teamMatchmakingService.anyQueueSelectedProperty()).thenReturn(new SimpleBooleanProperty().not());
@@ -170,6 +172,26 @@ public class TeamMatchmakingControllerTest extends PlatformTest {
     WaitForAsyncUtils.waitForFxEvents();
 
     verify(uiService).showInDialog(instance.teamMatchmakingRoot, null, "");
+  }
+
+  @Test
+  public void testSearchButtonFollowsTheSearch() {
+    runOnFxThreadAndWait(() -> instance.searchButton.fire());
+
+    verify(teamMatchmakingService).joinQueues();
+    assertTrue(searching.get());
+
+    runOnFxThreadAndWait(() -> searching.set(false));
+
+    assertFalse(instance.searchButton.isSelected());
+
+    runOnFxThreadAndWait(() -> {
+      searching.set(true);
+      instance.searchButton.fire();
+    });
+
+    verify(teamMatchmakingService).leaveQueues();
+    verify(teamMatchmakingService).joinQueues();
   }
 
   @Test

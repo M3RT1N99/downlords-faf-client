@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import com.faforever.client.api.IceServer;
 import com.faforever.client.chat.ChatColorMode;
 import com.faforever.client.config.ClientProperties;
+import com.faforever.client.domain.server.MatchmakerQueueInfo;
 import com.faforever.client.fa.debugger.DownloadFAFDebuggerTask;
 import com.faforever.client.fa.relay.ice.CoturnService;
 import com.faforever.client.fx.FxApplicationThreadExecutor;
@@ -42,6 +43,7 @@ import com.faforever.client.preferences.tasks.DeleteDirectoryTask;
 import com.faforever.client.preferences.tasks.MoveDirectoryTask;
 import com.faforever.client.settings.LanguageItemController;
 import com.faforever.client.task.TaskService;
+import com.faforever.client.teammatchmaking.TeamMatchmakingService;
 import com.faforever.client.theme.Theme;
 import com.faforever.client.theme.ThemeService;
 import com.faforever.client.theme.UiService;
@@ -84,6 +86,7 @@ import org.springframework.stereotype.Component;
 
 import java.text.NumberFormat;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -118,6 +121,7 @@ public class SettingsController extends NodeController<Node> {
   private final FxApplicationThreadExecutor fxApplicationThreadExecutor;
   private final GamePathHandler gamePathHandler;
   private final OperatingSystem operatingSystem;
+  private final TeamMatchmakingService teamMatchmakingService;
 
   public TextField executableDecoratorField;
   public TextField executionDirectoryField;
@@ -153,6 +157,8 @@ public class SettingsController extends NodeController<Node> {
   public CheckBox playMatchFoundSoundCheckBox;
   public CheckBox playPmReceivedSoundCheckBox;
   public CheckBox afterGameReviewCheckBox;
+  public CheckBox displayMatchmakerSearchToastCheckBox;
+  public Pane matchmakerSearchQueuesPane;
   public CheckBox disableSteamStartCheckBox;
   public Region settingsRoot;
   public ComboBox<Theme> themeComboBox;
@@ -243,6 +249,7 @@ public class SettingsController extends NodeController<Node> {
     initPreferredCoturnListView();
     initUnitDatabaseSelection();
     initNotifyMeOnAtMention();
+    initMatchmakerSearchQueues();
     initGameDataCache();
     initMapAndModAutoUpdate();
     initLogLevelComboBox();
@@ -426,9 +433,37 @@ public class SettingsController extends NodeController<Node> {
     playMatchFoundSoundCheckBox.selectedProperty()
         .bindBidirectional(notificationPrefs.matchFoundSoundEnabledProperty());
     afterGameReviewCheckBox.selectedProperty().bindBidirectional(notificationPrefs.afterGameReviewEnabledProperty());
+    displayMatchmakerSearchToastCheckBox.selectedProperty()
+        .bindBidirectional(notificationPrefs.matchmakerSearchToastEnabledProperty());
     notifyOnAtMentionOnlyToggle.selectedProperty()
         .bindBidirectional(notificationPrefs.notifyOnAtMentionOnlyEnabledProperty());
     enableSoundsToggle.selectedProperty().bindBidirectional(notificationPrefs.soundsEnabledProperty());
+  }
+
+  private void initMatchmakerSearchQueues() {
+    matchmakerSearchQueuesPane.disableProperty().bind(displayMatchmakerSearchToastCheckBox.selectedProperty().not());
+    teamMatchmakingService.getQueues()
+                          .stream()
+                          .sorted(Comparator.comparing(MatchmakerQueueInfo::getTeamSize)
+                                            .thenComparing(MatchmakerQueueInfo::getId))
+                          .map(this::createMatchmakerSearchCheckBox)
+                          .forEach(matchmakerSearchQueuesPane.getChildren()::add);
+  }
+
+  private CheckBox createMatchmakerSearchCheckBox(MatchmakerQueueInfo queue) {
+    ObservableSet<Integer> mutedQueueIds = preferences.getNotification().getMutedMatchmakerSearchQueueIds();
+    CheckBox checkBox = new CheckBox(i18n.getOrDefault(queue.getTechnicalName(),
+                                                       TeamMatchmakingService.QUEUE_I18N_PATTERN.formatted(
+                                                           queue.getTechnicalName())));
+    checkBox.setSelected(!mutedQueueIds.contains(queue.getId()));
+    checkBox.selectedProperty().subscribe((_, selected) -> {
+      if (selected) {
+        mutedQueueIds.remove(queue.getId());
+      } else {
+        mutedQueueIds.add(queue.getId());
+      }
+    });
+    return checkBox;
   }
 
   private void initMapAndModAutoUpdate() {

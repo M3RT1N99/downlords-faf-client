@@ -74,6 +74,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import static com.faforever.client.notification.Severity.INFO;
@@ -88,6 +89,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -494,6 +496,281 @@ public class TeamMatchmakingServiceTest extends ServiceTest {
     instance.leaveQueues();
 
     verify(fafServerAccessor, times(2)).gameMatchmaking(any(), eq(MatchmakerState.STOP));
+  }
+
+  @Test
+  public void testJoinGivenQueuesLeavesTheSelectionAsItIs() {
+    matchmakerPrefs.getUnselectedQueueIds().add(1);
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    MatchmakerQueueInfo queue1 = instance.getQueue("queue1").orElseThrow();
+    MatchmakerQueueInfo queue2 = instance.getQueue("queue2").orElseThrow();
+    mockSuccessfulUpdates();
+
+    Boolean success = instance.joinQueues(List.of(queue1)).join();
+
+    verify(fafServerAccessor).gameMatchmaking(queue1, MatchmakerState.START);
+    verify(fafServerAccessor, never()).gameMatchmaking(eq(queue2), any());
+    assertThat(success, is(true));
+
+    searchInfoTestPublisher.next(new SearchInfo("queue1", MatchmakerState.START));
+
+    assertThat(queue1.isSelected(), is(false));
+    assertThat(matchmakerPrefs.getUnselectedQueueIds(), is(Set.of(1)));
+
+    searchInfoTestPublisher.next(new SearchInfo("queue1", MatchmakerState.STOP));
+
+    assertThat(matchmakerPrefs.getUnselectedQueueIds(), is(Set.of(1)));
+    assertThat(instance.isSearching(), is(false));
+  }
+
+  @Test
+  public void testQueueUnselectedBeforeTheSearchIsConfirmedIsSelectedAgain() {
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    MatchmakerQueueInfo queue1 = instance.getQueue("queue1").orElseThrow();
+    mockSuccessfulUpdates();
+    instance.joinQueues().join();
+
+    queue1.setSelected(false);
+    searchInfoTestPublisher.next(new SearchInfo("queue1", MatchmakerState.START));
+
+    assertThat(queue1.isSelected(), is(true));
+  }
+
+  @Test
+  public void testSearchingFromTheStartOfTheUpdates() {
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    CompletableFuture<Void> update = new CompletableFuture<>();
+    when(mapService.downloadAllMatchmakerMaps(any())).thenReturn(Mono.empty());
+    when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(update);
+
+    CompletableFuture<Boolean> joined = instance.joinQueues(List.of(instance.getQueue("queue1").orElseThrow()));
+
+    assertThat(instance.isSearching(), is(true));
+    assertThat(instance.isReadyToSearch(), is(false));
+
+    update.complete(null);
+
+    assertThat(joined.join(), is(true));
+    assertThat(instance.isSearching(), is(true));
+  }
+
+  @Test
+  public void testNotSearchingAfterFailedUpdate() {
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    CompletableFuture<Void> update = new CompletableFuture<>();
+    when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(update);
+    CompletableFuture<Boolean> joined = instance.joinQueues(List.of(instance.getQueue("queue1").orElseThrow()));
+
+    update.completeExceptionally(new Exception());
+
+    assertThat(joined.join(), is(false));
+    assertThat(instance.isSearching(), is(false));
+  }
+
+  @Test
+  public void testNotSearchingWhenTheServerRefuses() {
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    MatchmakerQueueInfo queue1 = instance.getQueue("queue1").orElseThrow();
+    mockSuccessfulUpdates();
+    instance.joinQueues(List.of(queue1)).join();
+
+    searchInfoTestPublisher.next(new SearchInfo("queue1", MatchmakerState.STOP));
+
+    assertThat(instance.isSearching(), is(false));
+    assertThat(queue1.isSelected(), is(true));
+    assertThat(matchmakerPrefs.getUnselectedQueueIds(), is(Set.of()));
+  }
+
+  @Test
+  public void testPartyUpdateDoesNotChangeTheSearch() {
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    MatchmakerQueueInfo queue1 = instance.getQueue("queue1").orElseThrow();
+    MatchmakerQueueInfo queue2 = instance.getQueue("queue2").orElseThrow();
+    mockSuccessfulUpdates();
+    instance.joinQueues(List.of(queue1)).join();
+    searchInfoTestPublisher.next(new SearchInfo("queue1", MatchmakerState.START));
+
+    partyInfoTestPublisher.next(new PartyInfo(1, generatePartyMembers(List.of(1))));
+
+    verify(fafServerAccessor).gameMatchmaking(queue1, MatchmakerState.START);
+    verify(fafServerAccessor, never()).gameMatchmaking(any(), eq(MatchmakerState.STOP));
+    verify(fafServerAccessor, never()).gameMatchmaking(eq(queue2), any());
+  }
+
+  @Test
+  public void testPartyChangesSearchOnlyWhereRoomChanges() {
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    MatchmakerQueueInfo queue1 = instance.getQueue("queue1").orElseThrow();
+    MatchmakerQueueInfo queue2 = instance.getQueue("queue2").orElseThrow();
+    queue2.setTeamSize(2);
+    when(mapService.downloadAllMatchmakerMaps(any())).thenReturn(Mono.empty());
+    searchInfoTestPublisher.next(new SearchInfo("queue1", MatchmakerState.START),
+                                 new SearchInfo("queue2", MatchmakerState.START));
+
+    partyInfoTestPublisher.next(new PartyInfo(1, generatePartyMembers(List.of(1, 2))));
+
+    verify(fafServerAccessor).gameMatchmaking(queue1, MatchmakerState.STOP);
+    searchInfoTestPublisher.next(new SearchInfo("queue1", MatchmakerState.STOP));
+    queue1.setSelected(true);
+
+    partyInfoTestPublisher.next(new PartyInfo(1, generatePartyMembers(List.of(1))));
+
+    verify(fafServerAccessor).gameMatchmaking(queue1, MatchmakerState.START);
+    verify(fafServerAccessor, never()).gameMatchmaking(eq(queue2), any());
+  }
+
+  @Test
+  public void testReconnectJoinsOnlySearchedQueues() {
+    matchmakerPrefs.getUnselectedQueueIds().add(1);
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    MatchmakerQueueInfo queue1 = instance.getQueue("queue1").orElseThrow();
+    MatchmakerQueueInfo queue2 = instance.getQueue("queue2").orElseThrow();
+    mockSuccessfulUpdates();
+    instance.joinQueues(List.of(queue1)).join();
+    searchInfoTestPublisher.next(new SearchInfo("queue1", MatchmakerState.START));
+
+    connectionState.set(ConnectionState.CONNECTED);
+    // The server doesn't answer the stop, as it ended the search with the old connection, but sends the party
+    searchInfoTestPublisher.next(new SearchInfo("queue1", MatchmakerState.START));
+    partyInfoTestPublisher.next(new PartyInfo(1, generatePartyMembers(List.of(1))));
+
+    verify(fafServerAccessor).gameMatchmaking(queue1, MatchmakerState.STOP);
+    verify(fafServerAccessor, times(2)).gameMatchmaking(queue1, MatchmakerState.START);
+    verify(fafServerAccessor, never()).gameMatchmaking(eq(queue2), any());
+    assertThat(matchmakerPrefs.getUnselectedQueueIds(), is(Set.of(1)));
+  }
+
+  @Test
+  public void testReconnectWhileUpdatingJoinsOnlyTheRequestedQueues() {
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    MatchmakerQueueInfo queue1 = instance.getQueue("queue1").orElseThrow();
+    CompletableFuture<Void> update = new CompletableFuture<>();
+    when(mapService.downloadAllMatchmakerMaps(any())).thenReturn(Mono.empty());
+    when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(update);
+    instance.joinQueues(List.of(queue1));
+
+    connectionState.set(ConnectionState.CONNECTED);
+    update.complete(null);
+
+    verify(fafServerAccessor, atLeastOnce()).gameMatchmaking(queue1, MatchmakerState.START);
+    verify(fafServerAccessor, never()).gameMatchmaking(eq(instance.getQueue("queue2").orElseThrow()), any());
+  }
+
+  @Test
+  public void testReconnectJoinsSelectedQueuesWhenNoSearchWasConfirmed() {
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    instance.setSearching(true);
+    mockSuccessfulUpdates();
+
+    connectionState.set(ConnectionState.CONNECTED);
+
+    verify(fafServerAccessor, times(2)).gameMatchmaking(any(), eq(MatchmakerState.START));
+  }
+
+  @Test
+  public void testRequestsMatchmakerInfoOnConnection() {
+    connectionState.set(ConnectionState.CONNECTED);
+
+    verify(fafServerAccessor).requestMatchmakerInfo();
+  }
+
+  @Test
+  public void testJoinGivenQueuesPartyTooBig() {
+    setPartyMembers();
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+
+    Boolean success = instance.joinQueues(List.of(instance.getQueue("queue1").orElseThrow())).join();
+
+    verify(notificationService).addImmediateWarnNotification("teammatchmaking.notification.partyTooBig.message");
+    verify(fafServerAccessor, never()).gameMatchmaking(any(), any());
+    assertThat(success, is(false));
+    assertThat(instance.isSearching(), is(false));
+  }
+
+  @Test
+  public void testJoinQueuesWhilePartyMemberInGame() {
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    MatchmakerQueueInfo queue1 = instance.getQueue("queue1").orElseThrow();
+    queue1.setTeamSize(2);
+    partyInfoTestPublisher.next(new PartyInfo(1, generatePartyMembers(List.of(1, 2))));
+    otherPlayer.setGame(GameInfoBuilder.create().defaultValues().get());
+
+    Boolean success = instance.joinQueues(List.of(queue1)).join();
+
+    verify(notificationService).addImmediateWarnNotification("teammatchmaking.searchButton.memberInGame");
+    verify(fafServerAccessor, never()).gameMatchmaking(any(), any());
+    assertThat(success, is(false));
+  }
+
+  private void mockSuccessfulUpdates() {
+    when(mapService.downloadAllMatchmakerMaps(any())).thenReturn(Mono.empty());
+    when(featuredModService.updateFeaturedModToLatest(anyString(), anyBoolean())).thenReturn(
+        CompletableFuture.completedFuture(null));
+  }
+
+  @Test
+  public void testGetQueueUnknown() {
+    assertThat(instance.getQueue("queue1").isPresent(), is(false));
+  }
+
+  @Test
+  public void testIsReadyToSearch() {
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+
+    assertThat(instance.isReadyToSearch(), is(true));
+  }
+
+  @Test
+  public void testIsNotReadyToSearchWhenLoggedOut() {
+    instance.getParty().setOwner(null);
+    when(playerService.getCurrentPlayer()).thenReturn(null);
+
+    assertThat(instance.isReadyToSearch(), is(false));
+  }
+
+  @Test
+  public void testIsNotReadyToSearchInPartyOfAnotherPlayer() {
+    instance.getParty().setOwner(otherPlayer);
+
+    assertThat(instance.isReadyToSearch(), is(false));
+  }
+
+  @Test
+  public void testIsNotReadyToSearchInGame() {
+    player.setGame(GameInfoBuilder.create().defaultValues().get());
+
+    assertThat(instance.isReadyToSearch(), is(false));
+  }
+
+  @Test
+  public void testIsNotReadyToSearchWhileGameRunning() {
+    when(gameRunner.isRunning()).thenReturn(true);
+
+    assertThat(instance.isReadyToSearch(), is(false));
+  }
+
+  @Test
+  public void testIsNotReadyToSearchWhilePartyMemberInGame() {
+    partyInfoTestPublisher.next(new PartyInfo(1, List.of(new PartyInfo.PartyMember(1, List.of()),
+                                                         new PartyInfo.PartyMember(2, List.of()))));
+    otherPlayer.setGame(GameInfoBuilder.create().defaultValues().get());
+
+    assertThat(instance.isReadyToSearch(), is(false));
+  }
+
+  @Test
+  public void testIsNotReadyToSearchWhileSearching() {
+    instance.setSearching(true);
+
+    assertThat(instance.isReadyToSearch(), is(false));
+  }
+
+  @Test
+  public void testIsNotReadyToSearchInMatch() {
+    matchmakerInfoTestPublisher.next(createMatchmakerInfoMessage());
+    matchmakerFoundTestPublisher.next(new MatchmakerMatchFoundResponse("queue1"));
+
+    assertThat(instance.isReadyToSearch(), is(false));
   }
 
   @Test

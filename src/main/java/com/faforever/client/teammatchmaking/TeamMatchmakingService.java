@@ -82,10 +82,12 @@ import reactor.function.TupleUtils;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
@@ -98,6 +100,8 @@ import static com.faforever.commons.api.elide.ElideNavigator.qBuilder;
 @Slf4j
 @RequiredArgsConstructor
 public class TeamMatchmakingService implements InitializingBean {
+
+  public static final String QUEUE_I18N_PATTERN = "teammatchmaking.queue.%s";
 
   private final MapService mapService;
   private final FeaturedModService featuredModService;
@@ -137,6 +141,8 @@ public class TeamMatchmakingService implements InitializingBean {
   private final AtomicBoolean matchFoundAndWaitingForGameLaunch = new AtomicBoolean();
   private final ReadOnlyBooleanWrapper inQueue = new ReadOnlyBooleanWrapper();
   private final BooleanProperty searching = new SimpleBooleanProperty();
+  private List<MatchmakerQueueInfo> requestedQueues = validQueues;
+  private List<MatchmakerQueueInfo> requestedUnselectedQueues = List.of();
 
   @Override
   public void afterPropertiesSet() throws Exception {
@@ -149,8 +155,7 @@ public class TeamMatchmakingService implements InitializingBean {
     });
 
     validQueues.predicateProperty()
-               .bind(Bindings.createObjectBinding(() -> queue -> party.getMembers().size() <= queue.getTeamSize(),
-                                                  party.getMembers()));
+               .bind(Bindings.createObjectBinding(() -> this::hasRoomForParty, party.getMembers()));
 
     inQueue.bind(Bindings.createBooleanBinding(
         () -> queues.stream().map(MatchmakerQueueInfo::getMatchingStatus).anyMatch(MatchingStatus.SEARCHING::equals),
@@ -243,9 +248,11 @@ public class TeamMatchmakingService implements InitializingBean {
       if (newValue == ConnectionState.CONNECTED) {
         sendFactions();
         sendVetoes();
+        requestMatchmakerInfo();
         if (isOwner() && isSearching()) {
+          List<MatchmakerQueueInfo> searchedQueues = getSearchedQueues();
           leaveQueues();
-          joinQueues();
+          joinQueues(searchedQueues.isEmpty() ? requestedQueues : searchedQueues);
         }
       }
     });
@@ -322,8 +329,10 @@ public class TeamMatchmakingService implements InitializingBean {
     if (matchmakingQueue != null) {
       boolean searchStarted = message.getState().equals(MatchmakerState.START);
       matchmakingQueue.setMatchingStatus(searchStarted ? MatchingStatus.SEARCHING : null);
+      // The server also sends a stop when it refuses to start a search
+      setSearching(isInQueue());
 
-      if (isSearching() && isOwner()) {
+      if (isSearching() && isOwner() && !requestedUnselectedQueues.contains(matchmakingQueue)) {
         matchmakingQueue.setSelected(searchStarted);
       }
     }
@@ -363,19 +372,26 @@ public class TeamMatchmakingService implements InitializingBean {
       return;
     }
 
+    List<MatchmakerQueueInfo> removed = new ArrayList<>();
+    List<MatchmakerQueueInfo> added = new ArrayList<>();
     while (change.next()) {
-      if (change.wasRemoved()) {
-        List<MatchmakerQueueInfo> removed = List.copyOf(change.getRemoved());
-        removed.stream()
-               .filter(queue -> queue.getMatchingStatus() == MatchingStatus.SEARCHING)
-               .forEach(this::leaveQueue);
-      }
-
-      if (change.wasAdded()) {
-        List<MatchmakerQueueInfo> added = List.copyOf(change.getAddedSubList());
-        added.stream().filter(queue -> queue.getMatchingStatus() != MatchingStatus.SEARCHING).forEach(this::joinQueue);
-      }
+      removed.addAll(change.getRemoved());
+      added.addAll(change.getAddedSubList());
     }
+
+    // Every update of the party reports all queues as removed and those with room for it as added, also the same ones
+    removed.stream()
+           .filter(queue -> !added.contains(queue))
+           .filter(queue -> queue.getMatchingStatus() == MatchingStatus.SEARCHING)
+           .forEach(this::leaveQueue);
+    added.stream()
+         .filter(queue -> !removed.contains(queue))
+         .filter(queue -> queue.getMatchingStatus() != MatchingStatus.SEARCHING)
+         .forEach(this::joinQueue);
+  }
+
+  private boolean hasRoomForParty(MatchmakerQueueInfo queue) {
+    return party.getMembers().size() <= queue.getTeamSize();
   }
 
   private void sendInviteNotifications(PlayerInfo player) {
@@ -450,7 +466,24 @@ public class TeamMatchmakingService implements InitializingBean {
                          .doOnNext(queue -> nameToQueue.put(queue.getTechnicalName(), queue));
   }
 
+  public Optional<MatchmakerQueueInfo> getQueue(String technicalName) {
+    return Optional.ofNullable(nameToQueue.get(technicalName));
+  }
+
   public CompletableFuture<Boolean> joinQueues() {
+    return joinQueues(validQueues);
+  }
+
+  /** Joins these queues, whether they are selected or not, and leaves the selection as it is. */
+  public CompletableFuture<Boolean> joinQueues(List<MatchmakerQueueInfo> queuesToJoin) {
+    requestedQueues = queuesToJoin;
+    requestedUnselectedQueues = queuesToJoin.stream().filter(queue -> !queue.isSelected()).toList();
+    setSearching(true);
+    return updateAndJoinQueues(queuesToJoin).whenCompleteAsync((joined, _) -> setSearching(joined),
+                                                               fxApplicationThreadExecutor);
+  }
+
+  private CompletableFuture<Boolean> updateAndJoinQueues(List<MatchmakerQueueInfo> queuesToJoin) {
     if (!preferencesService.hasValidGamePath()) {
       gamePathHandler.notifyMissingGamePath(true);
       return CompletableFuture.completedFuture(false);
@@ -468,8 +501,20 @@ public class TeamMatchmakingService implements InitializingBean {
       return CompletableFuture.completedFuture(false);
     }
 
+    if (partyMembersNotReady()) {
+      log.debug("Party member is in a game, ignoring tmm queue join request");
+      notificationService.addImmediateWarnNotification("teammatchmaking.searchButton.memberInGame");
+      return CompletableFuture.completedFuture(false);
+    }
+
+    if (!queuesToJoin.stream().allMatch(this::hasRoomForParty)) {
+      log.debug("Party is too big, ignoring tmm queue join request");
+      notificationService.addImmediateWarnNotification("teammatchmaking.notification.partyTooBig.message");
+      return CompletableFuture.completedFuture(false);
+    }
+
     return featuredModService.updateFeaturedModToLatest(FAF.getTechnicalName(), false)
-                             .thenCompose(aVoid -> validQueues.stream()
+                             .thenCompose(aVoid -> queuesToJoin.stream()
                                                               .map(this::joinQueue)
                                                               .reduce((future1, future2) -> future1.thenCombine(future2,
                                                                                                                 (result1, result2) -> result1 || result2))
@@ -494,7 +539,11 @@ public class TeamMatchmakingService implements InitializingBean {
       return;
     }
 
-    queues.stream().filter(queue -> queue.getMatchingStatus() == MatchingStatus.SEARCHING).forEach(this::leaveQueue);
+    getSearchedQueues().forEach(this::leaveQueue);
+  }
+
+  private List<MatchmakerQueueInfo> getSearchedQueues() {
+    return queues.stream().filter(queue -> queue.getMatchingStatus() == MatchingStatus.SEARCHING).toList();
   }
 
   private CompletableFuture<Boolean> joinQueue(MatchmakerQueueInfo queue) {
@@ -688,6 +737,21 @@ public class TeamMatchmakingService implements InitializingBean {
 
   public void requestMatchmakerInfo() {
     fafServerAccessor.requestMatchmakerInfo();
+  }
+
+  /**
+   * Whether the player could start a search now: not in a game, a search or a match, and the leader of a party whose
+   * members aren't in a game either.
+   */
+  public boolean isReadyToSearch() {
+    PlayerInfo currentPlayer = playerService.getCurrentPlayer();
+    return currentPlayer != null
+           && isOwner()
+           && currentPlayer.getGameStatus() == PlayerGameStatus.IDLE
+           && !gameRunner.isRunning()
+           && !partyMembersNotReady()
+           && !isSearching()
+           && queues.stream().allMatch(queue -> queue.getMatchingStatus() == null);
   }
 
   private boolean isOwner() {

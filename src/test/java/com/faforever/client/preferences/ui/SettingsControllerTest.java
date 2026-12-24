@@ -1,6 +1,7 @@
 package com.faforever.client.preferences.ui;
 
 import com.faforever.client.api.IceServer;
+import com.faforever.client.builders.MatchmakerQueueInfoBuilder;
 import com.faforever.client.config.ClientProperties;
 import com.faforever.client.fa.debugger.DownloadFAFDebuggerTask;
 import com.faforever.client.fa.relay.ice.CoturnService;
@@ -26,6 +27,7 @@ import com.faforever.client.preferences.tasks.DeleteDirectoryTask;
 import com.faforever.client.preferences.tasks.MoveDirectoryTask;
 import com.faforever.client.settings.LanguageItemController;
 import com.faforever.client.task.TaskService;
+import com.faforever.client.teammatchmaking.TeamMatchmakingService;
 import com.faforever.client.test.FakeTestException;
 import com.faforever.client.test.PlatformTest;
 import com.faforever.client.theme.Theme;
@@ -38,6 +40,7 @@ import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleSetProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableSet;
+import javafx.scene.control.CheckBox;
 import javafx.scene.layout.Pane;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -59,6 +62,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import static org.hamcrest.CoreMatchers.hasItem;
@@ -68,6 +72,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -117,6 +122,8 @@ public class SettingsControllerTest extends PlatformTest {
   private ObjectFactory<DownloadFAFDebuggerTask> downloadFAFDebuggerTaskFactory;
   @Mock
   private GamePathHandler gamePathHandler;
+  @Mock
+  private TeamMatchmakingService teamMatchmakingService;
   @Spy
   private OperatingSystem operatingSystem = new OsWindows();
   @Spy
@@ -134,6 +141,10 @@ public class SettingsControllerTest extends PlatformTest {
     lenient().when(themeService.currentThemeProperty()).thenReturn(new SimpleObjectProperty<>());
     lenient().when(themeService.getCurrentTheme()).thenReturn(FIRST_THEME);
     lenient().when(themeService.getAvailableThemes()).thenReturn(Arrays.asList(FIRST_THEME, SECOND_THEME));
+    lenient().when(teamMatchmakingService.getQueues()).thenReturn(FXCollections.observableArrayList(
+        MatchmakerQueueInfoBuilder.create().defaultValues().id(2).teamSize(2).technicalName("tmm2v2").get(),
+        MatchmakerQueueInfoBuilder.create().defaultValues().id(1).teamSize(1).technicalName("ladder1v1").get()));
+    lenient().when(i18n.getOrDefault(anyString(), anyString())).thenAnswer(invocation -> invocation.getArgument(0));
     lenient().when(coturnService.getActiveCoturns()).thenReturn(Flux.just(new IceServer("0", "Test")));
 
     availableLanguages = new SimpleSetProperty<>(FXCollections.observableSet());
@@ -350,5 +361,35 @@ public class SettingsControllerTest extends PlatformTest {
     assertEquals(IceAdapterType.JAVA, instance.iceAdapterTypeComboBox.getSelectionModel().getSelectedItem());
     assertTrue(instance.iceAdapterTypeComboBox.isDisabled());
     assertFalse(instance.showIceAdapterDebugWindowToggle.isDisabled());
+  }
+
+  @Test
+  void testMatchmakerSearchToast() {
+    assertTrue(instance.displayMatchmakerSearchToastCheckBox.isSelected());
+    assertFalse(instance.matchmakerSearchQueuesPane.isDisabled());
+
+    instance.displayMatchmakerSearchToastCheckBox.setSelected(false);
+
+    assertFalse(preferences.getNotification().isMatchmakerSearchToastEnabled());
+    assertTrue(instance.matchmakerSearchQueuesPane.isDisabled());
+  }
+
+  @Test
+  void testMatchmakerSearchQueues() throws Exception {
+    Set<Integer> mutedQueueIds = preferences.getNotification().getMutedMatchmakerSearchQueueIds();
+    mutedQueueIds.add(2);
+    loadFxml("theme/settings/settings.fxml", param -> instance);
+
+    List<CheckBox> checkBoxes = instance.matchmakerSearchQueuesPane.getChildren()
+                                                                   .stream()
+                                                                   .map(CheckBox.class::cast)
+                                                                   .toList();
+    assertEquals(List.of("ladder1v1", "tmm2v2"), checkBoxes.stream().map(CheckBox::getText).toList());
+    assertEquals(List.of(true, false), checkBoxes.stream().map(CheckBox::isSelected).toList());
+
+    checkBoxes.getFirst().setSelected(false);
+    checkBoxes.getLast().setSelected(true);
+
+    assertEquals(Set.of(1), mutedQueueIds);
   }
 }

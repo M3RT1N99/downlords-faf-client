@@ -378,7 +378,7 @@ public class TeamMatchmakingController extends NodeController<Node> {
 
   public void onSearchButtonClicked() {
     if (searchButton.isSelected()) {
-      teamMatchmakingService.joinQueues().thenAcceptAsync(searchButton::setSelected, fxApplicationThreadExecutor);
+      teamMatchmakingService.joinQueues();
     } else {
       teamMatchmakingService.leaveQueues();
     }

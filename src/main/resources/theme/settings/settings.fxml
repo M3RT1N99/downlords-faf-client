@@ -535,6 +535,8 @@
                                                 <RowConstraints minHeight="10.0" vgrow="SOMETIMES"/>
                                                 <RowConstraints minHeight="10.0" vgrow="SOMETIMES"/>
                                                 <RowConstraints minHeight="10.0" vgrow="SOMETIMES"/>
+                                                <RowConstraints minHeight="10.0" vgrow="SOMETIMES"/>
+                                                <RowConstraints minHeight="10.0" vgrow="SOMETIMES"/>
                                             </rowConstraints>
                                             <children>
                                                 <Label styleClass="setting-description"
@@ -611,6 +613,15 @@
                                                 <CheckBox fx:id="afterGameReviewCheckBox" mnemonicParsing="false"
                                                           GridPane.columnIndex="1" GridPane.halignment="CENTER"
                                                           GridPane.rowIndex="7" GridPane.valignment="CENTER"/>
+                                                <Label styleClass="setting-title"
+                                                       text="%settings.notifications.matchmakerSearch"
+                                                       GridPane.rowIndex="8"/>
+                                                <CheckBox fx:id="displayMatchmakerSearchToastCheckBox"
+                                                          mnemonicParsing="false" GridPane.columnIndex="1"
+                                                          GridPane.halignment="CENTER" GridPane.rowIndex="8"
+                                                          GridPane.valignment="CENTER"/>
+                                                <FlowPane fx:id="matchmakerSearchQueuesPane" hgap="20.0" vgap="5.0"
+                                                          GridPane.columnSpan="2147483647" GridPane.rowIndex="9"/>
                                             </children>
                                         </GridPane>
                                     </children>
